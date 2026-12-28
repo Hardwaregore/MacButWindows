@@ -1,0 +1,164 @@
+// The Eject window. It shows the list of `eject.rs` and reports what the user chose.
+import { Palette } from "std-widgets.slint";
+import { Look, PushButton } from "look.slint";
+
+// `spoken`: what a screen reader says after the name.
+export struct DriveRow { name: string, about: string, spoken: string, sign: string }
+
+export component EjectWindow inherits Window {
+    in property <[DriveRow]> drives;
+    in-out property <int> chosen: -1;
+    // What happened last and what is going on. `good`: the drive can be unplugged. `bad`: the user has to do something.
+    in property <string> message;
+    in property <bool> good;
+    in property <bool> bad;
+    // The chosen drive has to wait.
+    in property <bool> busy;
+    // Not everything has been looked at yet.
+    in property <bool> looking: true;
+    in-out property <ColorScheme> colors <=> Palette.color-scheme;
+    out property <color> title-color: Look.window;
+    property <bool> empty: drives.length == 0;
+    property <bool> can: chosen >= 0 && chosen < drives.length && !busy;
+    property <color> good-color: Look.dark ? #30d158 : #1d7a34;
+
+    callback news(); // something waits in the queue of `eject.rs`
+    callback choose(index: int);
+    callback eject();
+    callback typed(); // any key
+    callback leave();
+    callback title-color-changed();
+    changed title-color => { root.title-color-changed(); }
+    // The two buttons take turns, and the focus would vanish with the one that has it.
+    changed empty => { keys.focus(); }
+
+    title: "Eject";
+    preferred-width: 400px;
+    preferred-height: 320px;
+    min-width: 340px;
+    min-height: 260px;
+    always-on-top: true;
+    background: Look.window;
+    default-font-family: "Segoe UI Variable Text";
+    default-font-size: 13px;
+    forward-focus: keys;
+
+    function move-to(to: int) {
+        if (to < 0 || to >= root.drives.length) { return; }
+        root.choose(to);
+        if (to * 48px < -view.content-y) { view.content-y = -to * 48px; }
+        if ((to + 1) * 48px > view.height - view.content-y) { view.content-y = view.height - (to + 1) * 48px; }
+    }
+
+    keys := FocusScope {
+        capture-key-pressed(e) => { root.typed(); reject }
+        key-pressed(e) => {
+            if (e.text == Key.Escape) { root.leave(); return accept; }
+            if (e.text == Key.Return) {
+                if (!e.repeat && root.can) { root.eject(); }
+                return accept;
+            }
+            if (e.text == Key.DownArrow) { root.move-to(root.chosen + 1); return accept; }
+            if (e.text == Key.UpArrow) { root.move-to(root.chosen < 0 ? root.drives.length - 1 : root.chosen - 1); return accept; }
+            if (e.text == Key.Home) { root.move-to(0); return accept; }
+            if (e.text == Key.End) { root.move-to(root.drives.length - 1); return accept; }
+            reject
+        }
+
+        VerticalLayout {
+            padding: 16px;
+            padding-top: 8px;
+            spacing: 12px;
+            Text { text: "Eject a drive before you unplug it, so that nothing on it is lost."; color: Look.text; wrap: word-wrap; }
+            Rectangle {
+                vertical-stretch: 1;
+                border-radius: 12px;
+                border-width: 1px;
+                border-color: Look.edge;
+                background: Look.card;
+                clip: true;
+                if root.empty: VerticalLayout {
+                    alignment: center;
+                    padding: 16px;
+                    spacing: 8px;
+                    if !root.looking || root.message != "": Text {
+                        text: root.good ? "\u{E73E}" : root.bad ? "\u{E7BA}" : "\u{E88E}";
+                        font-family: Look.icon-font;
+                        font-size: 28px;
+                        color: root.good ? root.good-color : Look.dim;
+                        horizontal-alignment: center;
+                        accessible-role: none;
+                    }
+                    Text {
+                        text: root.message != "" ? root.message : root.looking ? "Looking for drives…" : "There is no USB drive or disc to eject.";
+                        color: root.good ? Look.text : Look.dim;
+                        font-size: 14px;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                        accessible-live-region: polite;
+                    }
+                }
+                view := Flickable {
+                    x: 6px;
+                    y: 6px;
+                    width: parent.width - 12px;
+                    height: parent.height - 12px;
+                    visible: !root.empty;
+                    mouse-drag-pan-enabled: false;
+                    content-height: root.drives.length * 48px;
+                    accessible-role: list;
+                    accessible-label: "Drives";
+                    accessible-item-count: root.drives.length;
+                    accessible-delegate-focus: root.chosen;
+                    for drive[i] in root.drives: line := Rectangle {
+                        property <bool> on: root.chosen == i;
+                        y: i * 48px;
+                        height: 48px;
+                        border-radius: 8px;
+                        background: self.on ? Look.accent : transparent;
+                        accessible-role: list-item;
+                        accessible-label: drive.name;
+                        accessible-description: drive.spoken;
+                        accessible-item-selectable: true;
+                        accessible-item-selected: self.on;
+                        accessible-item-index: i;
+                        accessible-action-default => { root.move-to(i); }
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 10px;
+                            VerticalLayout { alignment: center; Text { width: 28px; text: drive.sign; font-family: Look.icon-font; font-size: 24px; color: line.on ? white : Look.dim; horizontal-alignment: center; accessible-role: none; } }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                Text { text: drive.name; color: line.on ? white : Look.text; overflow: elide; accessible-role: none; }
+                                if drive.about != "": Text { text: drive.about; color: line.on ? white : Look.dim; font-size: 11px; overflow: elide; accessible-role: none; }
+                            }
+                        }
+                        TouchArea {
+                            // The rows can move between the two clicks. Then the second one has only chosen another drive.
+                            property <bool> again;
+                            clicked => { self.again = line.on; root.move-to(i); keys.focus(); }
+                            double-clicked => { if (self.again && root.can) { root.eject(); } }
+                        }
+                    }
+                }
+                if !root.empty && view.content-height > view.height: Rectangle {
+                    x: parent.width - self.width - 3px;
+                    y: 6px + (view.height - self.height) * (-view.content-y / (view.content-height - view.height));
+                    width: 5px;
+                    height: max(32px, view.height * (view.height / view.content-height));
+                    border-radius: 2.5px;
+                    background: Look.dark ? #ffffff59 : #00000059;
+                }
+            }
+            if !root.empty && root.message != "": Text { text: root.message; color: root.good ? root.good-color : root.bad ? Look.danger : Look.dim; wrap: word-wrap; accessible-live-region: assertive; }
+            HorizontalLayout {
+                spacing: 12px;
+                Rectangle { horizontal-stretch: 1; }
+                if root.empty: PushButton { text: "Close"; clicked => { root.leave(); } }
+                if !root.empty: PushButton { text: "Eject"; main: true; enabled: root.can; clicked => { root.eject(); } }
+            }
+        }
+    }
+}
